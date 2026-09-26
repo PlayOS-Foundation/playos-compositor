@@ -20,7 +20,13 @@ playos_drm_backend_start(struct playos_compositor *c,
                           "initializing native DRM/KMS backend");
 
     /* Set wlroots to use DRM backend */
-    setenv("WLR_BACKENDS", "drm", 1);
+    /* WLR_BACKENDS replaces wlroots' auto-detection rather than adding to it, so
+     * naming only "drm" also dropped the libinput backend. With it, wlroots
+     * created no input devices at all and the seat stayed empty - verified
+     * 2026-09-25: the compositor logged zero attaches while the panel was live as
+     * an evdev node and libseat had opened a seat fine. Naming libinput restores
+     * enumeration for pointer, touch and keyboard (Sprint 17 needs all three). */
+    setenv("WLR_BACKENDS", "drm,libinput", 1);
 
     /* Create DRM backend */
     c->backend = wlr_backend_autocreate(event_loop, NULL);
