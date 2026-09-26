@@ -69,20 +69,66 @@ struct playos_input {
     int                       touch_count;
 };
 
-/* The surface under a layout-space point, in that surface's coordinates. */
+
+/* Topmost *scene surface* under a layout-space point, with surface-local
+ * coordinates. Non-surface nodes are stepped over rather than accepted: the
+ * background rect is appended to the scene root after the role trees, so it sits
+ * on top in child order while being invisible, and accepting the topmost node of
+ * any type made every tap miss (verified on the Ally: the probe returned
+ * type=1=RECT at six different points, with the shell visible underneath). */
+static struct wlr_scene_surface *
+scene_surface_at(struct wlr_scene_node *node, double lx, double ly,
+                 double *sx, double *sy)
+{
+    if (!node->enabled)
+        return NULL;
+
+    if (node->type == WLR_SCENE_NODE_TREE) {
+        struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+        struct wlr_scene_node *child;
+
+        /* Topmost first: overlay beats shell beats game, which is the order the
+         * role trees already rely on for rendering. */
+        wl_list_for_each_reverse(child, &tree->children, link) {
+            struct wlr_scene_surface *hit =
+                scene_surface_at(child, lx - node->x, ly - node->y, sx, sy);
+
+            if (hit)
+                return hit;
+        }
+        return NULL;
+    }
+
+    if (node->type == WLR_SCENE_NODE_BUFFER) {
+        struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
+        struct wlr_scene_surface *scene_surface =
+            wlr_scene_surface_try_from_buffer(buffer);
+
+        /* A buffer without a scene surface is not something we can route input
+         * to; keep looking underneath. */
+        if (!scene_surface)
+            return NULL;
+
+        if (lx < node->x || ly < node->y ||
+            lx >= node->x + buffer->dst_width ||
+            ly >= node->y + buffer->dst_height)
+            return NULL;
+
+        *sx = lx - node->x;
+        *sy = ly - node->y;
+        return scene_surface;
+    }
+
+    /* Rects (the background) and anything else never occlude input. */
+    return NULL;
+}
+
 static struct wlr_surface *
 surface_at(struct playos_compositor *c, double lx, double ly,
            double *sx, double *sy)
 {
-    struct wlr_scene_node *node =
-        wlr_scene_node_at(&c->scene->tree.node, lx, ly, sx, sy);
-
-    if (!node || node->type != WLR_SCENE_NODE_BUFFER)
-        return NULL;
-
-    struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
     struct wlr_scene_surface *scene_surface =
-        wlr_scene_surface_try_from_buffer(buffer);
+        scene_surface_at(&c->scene->tree.node, lx, ly, sx, sy);
 
     return scene_surface ? scene_surface->surface : NULL;
 }

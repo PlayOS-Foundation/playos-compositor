@@ -643,6 +643,13 @@ handle_new_output(struct wl_listener *listener, void *data)
     float bg_color[4] = { 0.08f, 0.16f, 0.30f, 1.0f }; /* #15304D */
     struct wlr_scene_rect *bg = wlr_scene_rect_create(
         &c->scene->tree, output->width, output->height, bg_color);
+
+    /* A background belongs at the bottom. It was appended after the role trees,
+     * so it sat on top in child order: invisible (fully transparent colour) but
+     * first in every hit-test, which silently killed all pointer and touch input
+     * (Sprint 17 T1). Lowering it keeps the scene order honest - background,
+     * game, shell, overlay - and is what any hit-test should have expected. */
+    wlr_scene_node_lower_to_bottom(&bg->node);
     if (bg) {
         wlr_scene_node_set_position(&bg->node, 0, 0);
         wlr_scene_node_lower_to_bottom(&bg->node);
