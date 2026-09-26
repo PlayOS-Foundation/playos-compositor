@@ -454,6 +454,7 @@ playos_compositor_start(struct playos_compositor *c)
     /* Sprint 7: system button intercept (registered before backend start so
      * keyboards advertised during wlr_backend_start() are not missed). */
     playos_system_button_init(c);
+    playos_input_init(c);
 
     /* ── Create Wayland socket ───────────────────────── */
     setenv("XDG_RUNTIME_DIR", "/run/playos", 0);
@@ -537,6 +538,9 @@ playos_compositor_destroy(struct playos_compositor *c)
     wl_list_remove(&c->new_output.link);
     wl_list_remove(&c->new_xdg_surface.link);
     wl_list_remove(&c->new_input.link);
+
+    /* Sprint 17 T1: drop the cursor listeners + cursor before the display goes. */
+    playos_input_finish(c);
     wl_list_remove(&c->frame.link);
     wl_list_remove(&c->present.link);
 

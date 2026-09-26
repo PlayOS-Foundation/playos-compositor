@@ -60,6 +60,7 @@ set(COMPOSITOR_SOURCES
     src/compositor_ipc.c
     src/overlay_manager.c
     src/system_button.c
+    src/input.c
     src/readiness.c
     src/diagnostics.c
     src/gpu_discovery.c
@@ -153,6 +154,7 @@ if(BUILD_TESTS)
         src/compositor_ipc.c
         src/overlay_manager.c
         src/system_button.c
+        src/input.c
         src/readiness.c
         src/diagnostics.c
         src/gpu_discovery.c
@@ -207,6 +209,7 @@ if(BUILD_TESTS)
         src/compositor_ipc.c
         src/overlay_manager.c
         src/system_button.c
+        src/input.c
         src/readiness.c
         src/diagnostics.c
         src/gpu_discovery.c

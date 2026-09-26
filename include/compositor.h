@@ -75,6 +75,8 @@ enum playos_trusted_role {
 /**
  * Central compositor state — no global mutable variables.
  */
+struct playos_input;
+
 struct playos_compositor {
     /* Wayland core */
     struct wl_display        *display;
@@ -114,6 +116,9 @@ struct playos_compositor {
     struct wlr_scene_tree     *game_tree;
     struct wlr_scene_tree     *overlay_tree;
     struct wl_list             toplevels;   /* tracked xdg toplevels */
+
+    /* Sprint 17 T1: pointer + touch forwarding (owned by src/input.c) */
+    struct playos_input      *input;
     bool                       game_surface_ready;
     bool                       overlay_visible;
 
@@ -205,5 +210,8 @@ void playos_overlay_manager_hide(struct playos_compositor *c);
 
 /* ── System button intercept (Sprint 7) ───────────────── */
 void playos_system_button_init(struct playos_compositor *c);
+
+void playos_input_init(struct playos_compositor *c);
+void playos_input_finish(struct playos_compositor *c);
 
 #endif /* PLAYOS_COMPOSITOR_H */
