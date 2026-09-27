@@ -59,6 +59,7 @@ set(COMPOSITOR_SOURCES
     src/state_machine.c
     src/compositor_ipc.c
     src/overlay_manager.c
+    src/text_input.c
     src/system_button.c
     src/input.c
     src/readiness.c
@@ -153,6 +154,7 @@ if(BUILD_TESTS)
         src/state_machine.c
         src/compositor_ipc.c
         src/overlay_manager.c
+        src/text_input.c
         src/system_button.c
         src/input.c
         src/readiness.c
@@ -208,6 +210,7 @@ if(BUILD_TESTS)
         src/state_machine.c
         src/compositor_ipc.c
         src/overlay_manager.c
+        src/text_input.c
         src/system_button.c
         src/input.c
         src/readiness.c

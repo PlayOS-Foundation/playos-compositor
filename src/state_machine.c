@@ -50,9 +50,13 @@ playos_state_refresh(struct playos_compositor *c)
         c->fg_state == PLAYOS_FG_GAME_FOREGROUND ||
         c->fg_state == PLAYOS_FG_PLAYOS_UI_FOREGROUND_WITH_GAME_BACKGROUND;
 
+    /* Sprint 17: the overlay OSK must also be reachable over the shell (the
+     * Wi-Fi passphrase field), so overlay-visible is allowed while the shell
+     * is foreground as well as while a game runs behind the UI. */
     bool overlay_visible =
         c->overlay_visible &&
-        c->fg_state == PLAYOS_FG_PLAYOS_UI_FOREGROUND_WITH_GAME_BACKGROUND;
+        (c->fg_state == PLAYOS_FG_PLAYOS_UI_FOREGROUND_WITH_GAME_BACKGROUND ||
+         c->fg_state == PLAYOS_FG_SHELL_FOREGROUND);
 
     set_tree_enabled(c->shell_tree, shell_visible);
     set_tree_enabled(c->game_tree, game_visible);
@@ -175,6 +179,11 @@ playos_state_game_exited(struct playos_compositor *c, bool crashed)
     /* GameExited is emitted by playos-init (it reaps the child). The
      * compositor's job is to fall back to the shell and clear state. */
     (void)crashed;
+
+    /* Sprint 17: the game is gone, so end any text request it held and forget
+     * its pid - a later client must not be able to match against it. */
+    playos_text_cancel(c);
+    c->game_pid = 0;
 
     if (c->fg_state == PLAYOS_FG_GAME_STARTING ||
         c->fg_state == PLAYOS_FG_GAME_FOREGROUND ||

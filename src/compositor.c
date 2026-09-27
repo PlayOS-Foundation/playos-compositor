@@ -129,6 +129,10 @@ playos_compositor_init(struct playos_compositor *c, enum playos_backend backend)
     wl_list_init(&c->frame.link);
     wl_list_init(&c->toplevels);
     wl_list_init(&c->overlay_resources);
+    wl_list_init(&c->text_resources);
+    c->text_requester = NULL;
+    c->shell_pid      = 0;
+    c->game_pid       = 0;
 
     /* Sprint 7: foreground state machine + compositor.sock IPC client */
     c->compositor_sock_fd     = -1;
@@ -440,6 +444,14 @@ playos_compositor_start(struct playos_compositor *c)
     if (playos_overlay_create(c) != 0) {
         playos_diag_fatal(PLAYOS_DIAG_PHASE_INIT,
                           "failed to create playos_overlay global");
+        wl_display_destroy(c->display);
+        return -1;
+    }
+
+    /* ── PlayOS text-entry (OSK) broker ──────────────── */
+    if (playos_text_create(c) != 0) {
+        playos_diag_fatal(PLAYOS_DIAG_PHASE_INIT,
+                          "failed to create playos_text global");
         wl_display_destroy(c->display);
         return -1;
     }
@@ -767,6 +779,10 @@ handle_toplevel_commit(struct wl_listener *listener, void *data)
      * are waiting in GAME_STARTING means the surface is ready. */
     if (track->role == PLAYOS_ROLE_GAME &&
         xdg_surface->surface->current.buffer != NULL) {
+        /* Sprint 17: remember the game's pid so its text requests can be
+         * matched to the foreground client (libplayos binds playos_text_v1 on
+         * the game's own connection, so the match is by pid). */
+        playos_text_note_game_client(c, track->client);
         playos_state_game_surface_ready(c);
     }
 }

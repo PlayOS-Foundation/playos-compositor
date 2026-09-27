@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <time.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
@@ -122,6 +123,15 @@ struct playos_compositor {
     bool                       game_surface_ready;
     bool                       overlay_visible;
 
+    /* Sprint 17: text entry / OSK broker (owned by src/text_input.c).
+     * text_requester is the active request, or NULL. shell_pid/game_pid come
+     * from the clients' connections (wl_client_get_credentials) and are how a
+     * request is matched to the foreground client. */
+    struct wl_list             text_resources;   /* bound playos_text_v1 clients */
+    struct wl_resource        *text_requester;
+    pid_t                      shell_pid;
+    pid_t                      game_pid;
+
     /* compositor.sock IPC (client of playos-init) */
     int                        compositor_sock_fd;
     struct wl_event_source    *ipc_source;
@@ -180,6 +190,21 @@ int  playos_overlay_create(struct playos_compositor *c);
 void playos_overlay_send_about_to_show(struct playos_compositor *c);
 void playos_overlay_send_about_to_hide(struct playos_compositor *c);
 void playos_overlay_send_output_info(struct playos_compositor *c);
+/* Sprint 17 (v2): OSK show/hide, sent when a text request starts and ends. */
+void playos_overlay_send_osk_show(struct playos_compositor *c,
+                                  const char *prompt, uint32_t max_len,
+                                  uint32_t masked);
+void playos_overlay_send_osk_hide(struct playos_compositor *c);
+
+/* ── Text entry / OSK broker (Sprint 17) ─────────────── */
+int  playos_text_create(struct playos_compositor *c);
+void playos_text_note_game_client(struct playos_compositor *c,
+                                  struct wl_client *client);
+void playos_text_cancel(struct playos_compositor *c);
+/* Called by src/playos_manager.c when the overlay reports edit-buffer changes. */
+void playos_text_overlay_changed(struct playos_compositor *c, const char *text);
+void playos_text_overlay_commit(struct playos_compositor *c, const char *text);
+void playos_text_overlay_cancel(struct playos_compositor *c);
 
 /* ── Readiness signaling (S2-T7) ──────────────────────── */
 void playos_readiness_signal(struct playos_compositor *c);

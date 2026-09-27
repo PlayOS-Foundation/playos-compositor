@@ -179,12 +179,27 @@ playos_overlay_surface_ready(struct wl_client *client,
 static void
 playos_overlay_request_dismiss(struct wl_client *client,
                                struct wl_resource *resource);
+/* Sprint 17 (v2): edit-buffer updates from the overlay's OSK. */
+static void
+playos_overlay_osk_changed(struct wl_client *client,
+                           struct wl_resource *resource,
+                           const char *text);
+static void
+playos_overlay_osk_commit(struct wl_client *client,
+                          struct wl_resource *resource,
+                          const char *text);
+static void
+playos_overlay_osk_cancel(struct wl_client *client,
+                          struct wl_resource *resource);
 
 static const struct playos_overlay_v1_interface
 playos_overlay_implementation = {
 	.set_surface     = playos_overlay_set_surface,
 	.surface_ready   = playos_overlay_surface_ready,
 	.request_dismiss = playos_overlay_request_dismiss,
+	.osk_changed     = playos_overlay_osk_changed,
+	.osk_commit      = playos_overlay_osk_commit,
+	.osk_cancel      = playos_overlay_osk_cancel,
 };
 
 static void
@@ -285,6 +300,55 @@ playos_overlay_request_dismiss(struct wl_client *client,
 	playos_overlay_manager_hide(c);
 }
 
+/* ── Sprint 17 (v2): OSK edit-buffer updates ─────────────────────── */
+
+static void
+playos_overlay_osk_changed(struct wl_client *client,
+                           struct wl_resource *resource,
+                           const char *text)
+{
+	struct playos_overlay_bound *bound = wl_resource_get_user_data(resource);
+	struct playos_compositor *c = bound->compositor;
+
+	if (client != c->overlay_client) {
+		wlr_log(WLR_ERROR, "playos_overlay: osk_changed from non-overlay client");
+		return;
+	}
+
+	playos_text_overlay_changed(c, text);
+}
+
+static void
+playos_overlay_osk_commit(struct wl_client *client,
+                          struct wl_resource *resource,
+                          const char *text)
+{
+	struct playos_overlay_bound *bound = wl_resource_get_user_data(resource);
+	struct playos_compositor *c = bound->compositor;
+
+	if (client != c->overlay_client) {
+		wlr_log(WLR_ERROR, "playos_overlay: osk_commit from non-overlay client");
+		return;
+	}
+
+	playos_text_overlay_commit(c, text);
+}
+
+static void
+playos_overlay_osk_cancel(struct wl_client *client,
+                          struct wl_resource *resource)
+{
+	struct playos_overlay_bound *bound = wl_resource_get_user_data(resource);
+	struct playos_compositor *c = bound->compositor;
+
+	if (client != c->overlay_client) {
+		wlr_log(WLR_ERROR, "playos_overlay: osk_cancel from non-overlay client");
+		return;
+	}
+
+	playos_text_overlay_cancel(c);
+}
+
 /* ── Event helpers ──────────────────────────────────────────────── */
 
 void
@@ -312,6 +376,24 @@ playos_overlay_send_output_info(struct playos_compositor *c)
 		                                   (uint32_t)c->output_scale_100);
 }
 
+/* Sprint 17 (v2): raise/lower the overlay's OSK. Sent by the text broker. */
+void
+playos_overlay_send_osk_show(struct playos_compositor *c, const char *prompt,
+                             uint32_t max_len, uint32_t masked)
+{
+	if (c->overlay_resource)
+		playos_overlay_v1_send_osk_show(c->overlay_resource,
+		                                prompt ? prompt : "",
+		                                max_len, masked);
+}
+
+void
+playos_overlay_send_osk_hide(struct playos_compositor *c)
+{
+	if (c->overlay_resource)
+		playos_overlay_v1_send_osk_hide(c->overlay_resource);
+}
+
 /* ── Public: create the global ──────────────────────────────────── */
 
 int
@@ -324,7 +406,7 @@ playos_overlay_create(struct playos_compositor *c)
 	data->compositor = c;
 
 	struct wl_global *global = wl_global_create(
-		c->display, &playos_overlay_v1_interface, 1, data,
+		c->display, &playos_overlay_v1_interface, 2, data,
 		playos_overlay_bind);
 
 	if (!global) {

@@ -33,6 +33,7 @@ playos_trusted_shell_client_gone(struct wl_listener *listener, void *data)
     (void)data;
     wlr_log(WLR_INFO, "trusted: shell client disconnected - releasing role");
     c->shell_client = NULL;
+    c->shell_pid    = 0;
     wl_list_remove(&listener->link);
     wl_list_init(&listener->link);
 }
@@ -76,6 +77,15 @@ playos_trusted_client_claim(struct playos_compositor *c,
     /* Assign role */
     if (role == PLAYOS_ROLE_SHELL) {
         c->shell_client = client;
+        /* Sprint 17: the shell's pid, so its text requests can be matched.
+         * wl_client_get_credentials() writes all three out-params. */
+        {
+            pid_t pid = 0;
+            uid_t uid = 0;
+            gid_t gid = 0;
+            wl_client_get_credentials(client, &pid, &uid, &gid);
+            c->shell_pid = pid;
+        }
         wl_client_add_destroy_listener(client, &c->shell_client_destroy);
         wlr_log(WLR_INFO, "trusted: shell client registered (pid %d)",
                 wl_client_get_fd(client));
