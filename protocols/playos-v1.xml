@@ -7,8 +7,10 @@
   </copyright>
 
   <description summary="PlayOS private console compositor protocol">
-    Private protocol between playos-compositor and trusted PlayOS clients.
-    Not exposed to untrusted game clients.
+    Private protocol between playos-compositor and PlayOS first-party clients.
+    Trusted roles (shell/overlay) are claimed once and gated per request. The
+    text-entry global (playos_text_v1) is bindable by any client but its
+    request is gated to the foreground game or the shell.
 
     See playos-spec/wayland-protocol.md for the full specification.
   </description>
@@ -96,7 +98,7 @@
   <!-- Interface given to the registered trusted overlay        -->
   <!-- ──────────────────────────────────────────────────────── -->
 
-  <interface name="playos_overlay_v1" version="1">
+  <interface name="playos_overlay_v1" version="2">
     <description summary="Interface for the trusted PlayOS overlay"/>
 
     <request name="set_surface">
@@ -126,6 +128,75 @@
       <arg name="height"      type="int"/>
       <arg name="refresh_mhz" type="uint" summary="Refresh rate in mHz"/>
       <arg name="scale_100"   type="uint" summary="Scale factor x100"/>
+    </event>
+
+    <!-- Sprint 17 (v2): OSK edit-buffer updates. The overlay owns the buffer and
+         publishes every change and the final commit; the compositor relays them
+         to the requester and nowhere else. -->
+    <request name="osk_changed" since="2">
+      <description summary="OSK edit buffer changed"/>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="osk_commit" since="2">
+      <description summary="OSK committed the text (Enter/done)"/>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="osk_cancel" since="2">
+      <description summary="OSK was dismissed without committing"/>
+    </request>
+
+    <!-- Sprint 17 (v2): the compositor asks the overlay to raise its OSK. This is
+         how the keyboard appears above a foreground game or the shell. -->
+    <event name="osk_show" since="2">
+      <description summary="Raise the on-screen keyboard"/>
+      <arg name="prompt"  type="string"/>
+      <arg name="max_len" type="uint"/>
+      <arg name="masked"  type="uint" summary="1 = render as dots, 0 = plain"/>
+    </event>
+
+    <event name="osk_hide" since="2">
+      <description summary="Dismiss the on-screen keyboard"/>
+    </event>
+  </interface>
+
+  <!-- ──────────────────────────────────────────────────────── -->
+  <!-- playos_text_v1                                           -->
+  <!-- Global for any client that needs text entry (v1)         -->
+  <!-- ──────────────────────────────────────────────────────── -->
+
+  <interface name="playos_text_v1" version="1">
+    <description summary="Text-entry request interface (OSK)">
+      Bound by any first-party client that needs text. The compositor accepts
+      request_text only from the foreground game or the shell (matched by the
+      connection's pid via wl_client_get_credentials), then raises the overlay
+      OSK. Only the committed string is returned, to the requester.
+    </description>
+
+    <request name="request_text">
+      <description summary="Ask the overlay to raise the OSK for this client"/>
+      <arg name="prompt"  type="string"/>
+      <arg name="max_len" type="uint"/>
+      <arg name="masked"  type="uint" summary="1 = render as dots, 0 = plain"/>
+    </request>
+
+    <request name="dismiss">
+      <description summary="Requester aborts the request (e.g. field lost focus)"/>
+    </request>
+
+    <event name="changed">
+      <description summary="Edit buffer changed; the requester mirrors it"/>
+      <arg name="text" type="string"/>
+    </event>
+
+    <event name="committed">
+      <description summary="Text committed; the request is over"/>
+      <arg name="text" type="string"/>
+    </event>
+
+    <event name="cancelled">
+      <description summary="Request dismissed without a commit"/>
     </event>
   </interface>
 
