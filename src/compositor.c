@@ -48,6 +48,132 @@ struct playos_toplevel_track {
     struct wl_listener        destroy;
 };
 
+/* ── Sprint 40: per-output state and display policy ─────────────────── */
+struct playos_output {
+    struct playos_compositor *c;
+    struct wlr_output        *output;
+    struct wlr_scene_output  *scene_output;
+    struct wlr_scene_rect    *bg;
+    struct wl_listener        frame;
+    struct wl_listener        present;
+    struct wl_listener        destroy;
+    bool                      internal;
+    bool                      enabled_applied;
+    bool                      enabled_valid;
+    float                     scale_applied;
+    struct wl_list            link;   /* c->outputs */
+};
+
+#define HDMI_MODE_PATH   "/data/config/hdmi-mode"
+#define HDMI_LOGICAL_W   1920
+#define HDMI_LOGICAL_H   1080
+
+static void handle_output_destroy(struct wl_listener *listener, void *data);
+
+static bool
+output_is_internal(const struct wlr_output *output)
+{
+    return output && strncmp(output->name, "eDP", 3) == 0;
+}
+
+/* The shell surface is 1920×1080; an external output uses the largest integer
+ * scale that fits it, so 4K renders the same logical scene at 2x. */
+static float
+hdmi_external_scale(int mode_w, int mode_h, int logical_w, int logical_h)
+{
+    if (logical_w <= 0 || logical_h <= 0 || mode_w <= 0 || mode_h <= 0)
+        return 1.0f;
+    int sx = mode_w / logical_w;
+    int sy = mode_h / logical_h;
+    int s = sx < sy ? sx : sy;
+    return s >= 1 ? (float)s : 1.0f;
+}
+
+static void
+hdmi_mode_read(struct playos_compositor *c)
+{
+    struct stat st;
+
+    if (stat(HDMI_MODE_PATH, &st) != 0) {
+        c->hdmi_mode_external = false;   /* default: mirror */
+        c->hdmi_mode_mtime = 0;
+        c->hdmi_mode_known = true;
+        return;
+    }
+    if (c->hdmi_mode_known && st.st_mtime == c->hdmi_mode_mtime)
+        return;
+
+    char buf[32] = { 0 };
+    int fd = open(HDMI_MODE_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0)
+            buf[n] = '\0';
+    }
+    c->hdmi_mode_external = strncmp(buf, "external", 8) == 0;
+    c->hdmi_mode_mtime = st.st_mtime;
+    c->hdmi_mode_known = true;
+}
+
+static void
+output_apply_enabled(struct playos_output *po, bool enable)
+{
+    if (po->enabled_valid && po->enabled_applied == enable)
+        return;
+
+    struct wlr_output_state state;
+    wlr_output_state_init(&state);
+    wlr_output_state_set_enabled(&state, enable);
+    if (wlr_output_commit_state(po->output, &state)) {
+        po->enabled_applied = enable;
+        po->enabled_valid = true;
+        wlr_log(WLR_INFO, "playos-compositor: output '%s' %s",
+                po->output->name, enable ? "enabled" : "disabled");
+    } else {
+        wlr_log(WLR_ERROR, "playos-compositor: failed to %s output '%s'",
+                enable ? "enable" : "disable", po->output->name);
+    }
+    wlr_output_state_finish(&state);
+}
+
+static void
+hdmi_mode_apply(struct playos_compositor *c)
+{
+    hdmi_mode_read(c);
+
+    bool external_live = false;
+    struct playos_output *po;
+    wl_list_for_each(po, &c->outputs, link) {
+        if (!po->internal && po->enabled_valid && po->enabled_applied) {
+            external_live = true;
+            break;
+        }
+    }
+
+    wl_list_for_each(po, &c->outputs, link) {
+        bool enable = po->internal
+            ? (!c->hdmi_mode_external || !external_live)
+            : true;
+        output_apply_enabled(po, enable);
+    }
+}
+
+static void
+output_state_free(struct playos_output *po)
+{
+    /* The wlr_scene_output and the wlr_output_layout_output are addon-owned
+     * and destroyed by wlroots when the output finishes. Only our listeners,
+     * background node and state block belong to us. */
+    wl_list_remove(&po->frame.link);
+    wl_list_remove(&po->present.link);
+    wl_list_remove(&po->destroy.link);
+    if (po->bg)
+        wlr_scene_node_destroy(&po->bg->node);
+    wl_list_remove(&po->link);
+    free(po);
+}
+
 /* Raise shell, then game, then overlay so the Z order stays
  * shell-bottom / game-middle / overlay-top above the background rect. */
 static void
@@ -126,7 +252,7 @@ playos_compositor_init(struct playos_compositor *c, enum playos_backend backend)
     wl_list_init(&c->new_output.link);
     wl_list_init(&c->new_xdg_surface.link);
     wl_list_init(&c->new_input.link);
-    wl_list_init(&c->frame.link);
+    wl_list_init(&c->outputs);
     wl_list_init(&c->toplevels);
     wl_list_init(&c->overlay_resources);
     wl_list_init(&c->text_resources);
@@ -553,8 +679,13 @@ playos_compositor_destroy(struct playos_compositor *c)
 
     /* Sprint 17 T1: drop the cursor listeners + cursor before the display goes. */
     playos_input_finish(c);
-    wl_list_remove(&c->frame.link);
-    wl_list_remove(&c->present.link);
+
+    /* Sprint 40: drop our per-output listeners and background nodes. The
+     * scene outputs and layout entries are addon-owned and released by
+     * wlroots; do not destroy them here. */
+    struct playos_output *po, *po_tmp;
+    wl_list_for_each_safe(po, po_tmp, &c->outputs, link)
+        output_state_free(po);
 
     /* Sprint 7: disconnect compositor.sock IPC */
     playos_compositor_ipc_stop(c);
@@ -587,18 +718,38 @@ handle_new_output(struct wl_listener *listener, void *data)
         return;
     }
 
-    /* Set output mode if needed for headless */
+    struct playos_output *po = calloc(1, sizeof(*po));
+    if (!po) {
+        wlr_log(WLR_ERROR, "playos-compositor: out of memory for output '%s'",
+                output->name);
+        return;
+    }
+    po->c = c;
+    po->output = output;
+    po->internal = output_is_internal(output);
+    po->scale_applied = 1.0f;
+    wl_list_init(&po->frame.link);
+    wl_list_init(&po->present.link);
+    wl_list_init(&po->destroy.link);
+    wl_list_init(&po->link);
+
+    int logical_w = c->output_width > 0 ? c->output_width : HDMI_LOGICAL_W;
+    int logical_h = c->output_height > 0 ? c->output_height : HDMI_LOGICAL_H;
+    float scale = 1.0f;
+
     if (c->backend_type == PLAYOS_BACKEND_HEADLESS) {
-        if (!compositor_configure_output(output))
+        if (!compositor_configure_output(output)) {
+            free(po);
             return;
+        }
+        po->enabled_applied = true;
+        po->enabled_valid = true;
     }
 
-    /* For DRM backend, explicitly set the preferred or discovered mode.
-     * This prevents wlroots from picking a suboptimal fallback mode. */
     if (c->backend_type == PLAYOS_BACKEND_DRM) {
         struct wlr_output_mode *preferred = NULL;
 
-        /* Try to match the discovered output config */
+        /* Try to match the discovered internal output config */
         if (c->output_width > 0 && c->output_height > 0 && c->output_refresh_mhz > 0) {
             struct wlr_output_mode *mode;
             wl_list_for_each(mode, &output->modes, link) {
@@ -610,8 +761,6 @@ handle_new_output(struct wl_listener *listener, void *data)
                 }
             }
         }
-
-        /* Fall back to the connector's preferred mode */
         if (!preferred) {
             struct wlr_output_mode *mode;
             wl_list_for_each(mode, &output->modes, link) {
@@ -622,62 +771,84 @@ handle_new_output(struct wl_listener *listener, void *data)
             }
         }
 
-        /* If we found a mode, set it; otherwise let wlroots pick */
+        /* External outputs render the 1920x1080 logical surface at an integer
+         * scale (2x on 4K); the internal panel stays at 1x. */
+        if (!po->internal) {
+            int mw = preferred ? preferred->width : output->width;
+            int mh = preferred ? preferred->height : output->height;
+            scale = hdmi_external_scale(mw, mh, logical_w, logical_h);
+        }
+
         if (preferred) {
             struct wlr_output_state state;
             wlr_output_state_init(&state);
             wlr_output_state_set_mode(&state, preferred);
             wlr_output_state_set_enabled(&state, true);
-            wlr_output_commit_state(output, &state);
+            wlr_output_state_set_scale(&state, scale);
+            if (wlr_output_commit_state(output, &state)) {
+                po->enabled_applied = true;
+                po->enabled_valid = true;
+                po->scale_applied = scale;
+            }
             wlr_output_state_finish(&state);
-            wlr_log(WLR_INFO, "playos-compositor: output '%s' set to %dx%d@%dHz",
-                    output->name,
-                    preferred->width, preferred->height,
-                    (int)(preferred->refresh / 1000));
+            wlr_log(WLR_INFO,
+                    "playos-compositor: output '%s' set to %dx%d@%dHz scale %.2f",
+                    output->name, preferred->width, preferred->height,
+                    (int)(preferred->refresh / 1000), (double)scale);
         }
     }
 
-    /* Add output to layout */
+    /* Both outputs share the scene at (0,0), which is exactly mirroring. */
     struct wlr_output_layout_output *lo =
-        wlr_output_layout_add_auto(c->output_layout, output);
-    if (!lo)
+        wlr_output_layout_add(c->output_layout, output, 0, 0);
+    if (!lo) {
+        output_state_free(po);
         return;
+    }
 
-    /* Create scene output for this output */
-    struct wlr_scene_output *scene_output =
-        wlr_scene_output_create(c->scene, output);
-    if (!scene_output) {
+    po->scene_output = wlr_scene_output_create(c->scene, output);
+    if (!po->scene_output) {
         wlr_log(WLR_ERROR, "playos-compositor: failed to create scene output");
+        wlr_output_layout_remove(c->output_layout, output);
+        output_state_free(po);
         return;
     }
 
-    /* ── Background rect: PlayOS blue, always visible ──── */
-    float bg_color[4] = { 0.08f, 0.16f, 0.30f, 1.0f }; /* #15304D */
-    struct wlr_scene_rect *bg = wlr_scene_rect_create(
-        &c->scene->tree, output->width, output->height, bg_color);
-
-    /* A background belongs at the bottom. It was appended after the role trees,
-     * so it sat on top in child order: invisible (fully transparent colour) but
-     * first in every hit-test, which silently killed all pointer and touch input
-     * (Sprint 17 T1). Lowering it keeps the scene order honest - background,
-     * game, shell, overlay - and is what any hit-test should have expected. */
-    wlr_scene_node_lower_to_bottom(&bg->node);
-    if (bg) {
-        wlr_scene_node_set_position(&bg->node, 0, 0);
-        wlr_scene_node_lower_to_bottom(&bg->node);
+    int bg_w = output->width;
+    int bg_h = output->height;
+    if (output->scale > 0.0f) {
+        bg_w = (int)((float)bg_w / output->scale);
+        bg_h = (int)((float)bg_h / output->scale);
+    }
+    if (bg_w <= 0 || bg_h <= 0) {
+        bg_w = logical_w;
+        bg_h = logical_h;
     }
 
-    /* Register frame listener for diagnostic logging */
-    c->frame.notify = handle_frame;
-    wl_signal_add(&output->events.frame, &c->frame);
+    /* Background rect: PlayOS blue, always visible */
+    float bg_color[4] = { 0.08f, 0.16f, 0.30f, 1.0f }; /* #15304D */
+    po->bg = wlr_scene_rect_create(&c->scene->tree, bg_w, bg_h, bg_color);
+    if (po->bg) {
+        wlr_scene_node_set_position(&po->bg->node, 0, 0);
+        wlr_scene_node_lower_to_bottom(&po->bg->node);
+    }
 
-    /* S14 P3: direct-scanout observability */
-    c->present.notify = handle_output_present;
-    wl_signal_add(&output->events.present, &c->present);
+    /* Per-output listeners. The scene output and layout entry are addon-owned;
+     * only these listeners and the background node are ours to release. */
+    po->frame.notify = handle_frame;
+    wl_signal_add(&output->events.frame, &po->frame);
+    po->present.notify = handle_output_present;
+    wl_signal_add(&output->events.present, &po->present);
+    po->destroy.notify = handle_output_destroy;
+    wl_signal_add(&output->events.destroy, &po->destroy);
+    wl_list_insert(&c->outputs, &po->link);
 
     /* Kick off the render loop — guarantees a first frame even if the
      * backend doesn't emit one spontaneously after the modeset */
     wlr_output_schedule_frame(output);
+
+    /* Apply the current HDMI policy: an external output may disable eDP. */
+    hdmi_mode_apply(c);
 
     wlr_log(WLR_INFO, "playos-compositor: output '%s' added to layout "
             "(%dx%d), scene output created",
@@ -825,7 +996,8 @@ handle_toplevel_destroy(struct wl_listener *listener, void *data)
 static void
 handle_output_present(struct wl_listener *listener, void *data)
 {
-    struct playos_compositor *c = wl_container_of(listener, c, present);
+    struct playos_output *po = wl_container_of(listener, po, present);
+    struct playos_compositor *c = po->c;
     struct wlr_output_event_present *ev = data;
 
     if (!ev->presented)
@@ -840,17 +1012,17 @@ handle_output_present(struct wl_listener *listener, void *data)
 static void
 handle_frame(struct wl_listener *listener, void *data)
 {
-    (void)listener;
-    struct playos_compositor *c = g_compositor;
-    struct wlr_output *output = data;
+    struct playos_output *po = wl_container_of(listener, po, frame);
+    struct playos_compositor *c = po->c;
+
+    (void)data;
 
     /* Render the scene onto this output. wlr_scene_output_commit() is
      * what actually draws and queues a buffer for scanout — without it
      * no frame is ever presented and, since DRM frame events are driven
      * by completed page flips, the frame event loop never starts either
      * (output stays black). */
-    struct wlr_scene_output *scene_output =
-        wlr_scene_get_scene_output(c->scene, output);
+    struct wlr_scene_output *scene_output = po->scene_output;
     if (!scene_output)
         return;
 
@@ -876,7 +1048,26 @@ handle_frame(struct wl_listener *listener, void *data)
         c->present_zero_copy = 0;
         c->present_copied = 0;
         c->fps_window_start = now_s;
+
+        /* Sprint 40: pick up a display-policy change within ~1 s. */
+        hdmi_mode_apply(c);
     }
+}
+
+static void
+handle_output_destroy(struct wl_listener *listener, void *data)
+{
+    struct playos_output *po = wl_container_of(listener, po, destroy);
+    struct playos_compositor *c = po->c;
+    bool was_external = !po->internal;
+
+    (void)data;
+
+    output_state_free(po);
+
+    /* An external output went away: bring the internal panel back. */
+    if (was_external && c->running)
+        hdmi_mode_apply(c);
 }
 
 static void

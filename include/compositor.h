@@ -152,7 +152,14 @@ struct playos_compositor {
      * the client). This is the claim the perf baseline could not verify. */
     unsigned                  present_zero_copy;
     unsigned                  present_copied;
-    struct wl_listener        present;
+
+    /* Sprint 40: one state block per output (frame/present/destroy listeners,
+     * scene output, background rect). wlroots owns the scene output and layout
+     * entry via addons. */
+    struct wl_list            outputs;           /* struct playos_output */
+    bool                      hdmi_mode_external;
+    bool                      hdmi_mode_known;
+    time_t                    hdmi_mode_mtime;
 
     int                       output_width;
     int                       output_height;
@@ -163,7 +170,6 @@ struct playos_compositor {
     struct wl_listener        new_output;
     struct wl_listener        new_xdg_surface;
     struct wl_listener        new_input;
-    struct wl_listener        frame;
 };
 
 void playos_compositor_init(struct playos_compositor *c, enum playos_backend backend);
