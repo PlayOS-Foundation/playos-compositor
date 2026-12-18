@@ -18,6 +18,7 @@
 
 /* Forward declarations for optional DRM/graphics modules */
 #include "diagnostics.h"
+#include "perf_stats.h"
 
 /**
  * Backend selection for the compositor.
@@ -144,7 +145,12 @@ struct playos_compositor {
      * client-side FPS reading (measured without touching the client). */
     unsigned                  fps_commits_shell;
     unsigned                  fps_commits_game;
+    unsigned                  fps_commits_overlay;
     double                    fps_window_start;   /* CLOCK_MONOTONIC seconds */
+    /* Sprint 62: per-role commit-interval windows for dev PERF records
+     * (index 0=shell, 1=game, 2=overlay); active only on dev images. */
+    int                       perf_enabled;
+    perf_window_t             perf_win[3];
 
     /* S14 P3: how the last second of frames reached the panel. "zero-copy"
      * means the output presented a client buffer without the renderer copying

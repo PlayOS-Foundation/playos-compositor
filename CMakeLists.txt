@@ -69,6 +69,7 @@ set(COMPOSITOR_SOURCES
     src/drm_backend.c
     src/output_modes.c
     src/renderer_gbm_egl.c
+    src/perf_stats.c
     ${GEN_DIR}/playos-v1-protocol.h
     ${GEN_DIR}/playos-v1-protocol.c
     ${GEN_DIR}/xdg-shell-protocol.h
@@ -145,6 +146,23 @@ if(BUILD_TESTS)
     endif()
     add_test(NAME gpu-select COMMAND gpu-select-test)
 
+    # Sprint 62: pure PERF stats golden vectors (no wlroots link)
+    add_executable(perf-stats-test
+        tests/test_perf_stats.c
+        src/perf_stats.c
+    )
+    target_include_directories(perf-stats-test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(perf-stats-test PRIVATE
+        _POSIX_C_SOURCE=199309L
+        _DEFAULT_SOURCE
+    )
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(perf-stats-test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME perf-stats COMMAND perf-stats-test)
+
     # Headless integration test
     add_executable(compositor-headless-test
         tests/headless/test_headless.c
@@ -164,6 +182,7 @@ if(BUILD_TESTS)
         src/drm_backend.c
         src/output_modes.c
         src/renderer_gbm_egl.c
+        src/perf_stats.c
         ${GEN_DIR}/playos-v1-protocol.h
         ${GEN_DIR}/playos-v1-protocol.c
         ${GEN_DIR}/xdg-shell-protocol.h
@@ -220,6 +239,7 @@ if(BUILD_TESTS)
         src/drm_backend.c
         src/output_modes.c
         src/renderer_gbm_egl.c
+        src/perf_stats.c
         ${GEN_DIR}/playos-v1-protocol.h
         ${GEN_DIR}/playos-v1-protocol.c
         ${GEN_DIR}/xdg-shell-protocol.h

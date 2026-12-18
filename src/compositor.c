@@ -37,6 +37,24 @@ static void handle_signal(int sig);
 
 static struct playos_compositor *g_compositor = NULL;
 
+/* Sprint 62: map tracked roles to the 0=shell/1=game/2=overlay perf arrays. */
+static int
+perf_role_index(enum playos_trusted_role role)
+{
+    switch (role) {
+    case PLAYOS_ROLE_SHELL:   return 0;
+    case PLAYOS_ROLE_GAME:    return 1;
+    case PLAYOS_ROLE_OVERLAY: return 2;
+    default:                  return -1;
+    }
+}
+
+static long long
+perf_monotonic_ms(const struct timespec *ts)
+{
+    return (long long)ts->tv_sec * 1000LL + (long long)(ts->tv_nsec / 1000000L);
+}
+
 /* ── Per-toplevel surface tracking (Sprint 7) ─────────────────── */
 struct playos_toplevel_track {
     struct playos_compositor *c;
@@ -246,6 +264,7 @@ playos_compositor_init(struct playos_compositor *c, enum playos_backend backend)
     c->state        = PLAYOS_STATE_STARTING;
     c->running      = false;
     c->socket_name  = "playos-0";
+    c->perf_enabled = (access("/etc/playos/devd.enable", F_OK) == 0);
 
     /* Pre-init listener links so wl_list_remove() in destroy is a safe
      * no-op for listeners that were never attached */
@@ -941,8 +960,19 @@ handle_toplevel_commit(struct wl_listener *listener, void *data)
         case PLAYOS_ROLE_GAME:
             c->fps_commits_game++;
             break;
+        case PLAYOS_ROLE_OVERLAY:
+            c->fps_commits_overlay++;
+            break;
         default:
             break;
+        }
+        if (c->perf_enabled) {
+            int idx = perf_role_index(track->role);
+            if (idx >= 0) {
+                struct timespec pts;
+                clock_gettime(CLOCK_MONOTONIC, &pts);
+                perf_window_add(&c->perf_win[idx], perf_monotonic_ms(&pts));
+            }
         }
     }
 
@@ -1045,12 +1075,33 @@ handle_frame(struct wl_listener *listener, void *data)
                 c->present_zero_copy, c->present_copied);
         c->fps_commits_shell = 0;
         c->fps_commits_game = 0;
+        c->fps_commits_overlay = 0;
         c->present_zero_copy = 0;
         c->present_copied = 0;
         c->fps_window_start = now_s;
 
         /* Sprint 40: pick up a display-policy change within ~1 s. */
         hdmi_mode_apply(c);
+    }
+
+    /* Sprint 62: dev-image-only structured PERF records per role. */
+    if (c->perf_enabled) {
+        static const char *const role_names[3] = { "shell", "game", "overlay" };
+        long long now_ms = perf_monotonic_ms(&now);
+        for (int i = 0; i < 3; i++) {
+            perf_stats_t st;
+            long long wms = 0;
+            if (perf_window_tick(&c->perf_win[i], now_ms, &st, &wms)) {
+                char line[1024];
+                int len = perf_format_record(line, sizeof(line),
+                                             "compositor", role_names[i],
+                                             now_ms, wms, &st);
+                if (len > 0) {
+                    ssize_t wr = write(STDERR_FILENO, line, (size_t)len);
+                    (void)wr;
+                }
+            }
+        }
     }
 }
 
