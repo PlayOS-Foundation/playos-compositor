@@ -163,6 +163,15 @@ struct playos_compositor {
      * scene output, background rect). wlroots owns the scene output and layout
      * entry via addons. */
     struct wl_list            outputs;           /* struct playos_output */
+
+    /* Boot presentation: the first scanout is held back until the shell
+     * commits its boot splash, so the splash (not the background rect) is the
+     * first frame on the panel. boot_fallback_timer guarantees a frame even
+     * if the shell never maps. */
+    bool                      shell_first_frame_seen;
+    bool                      boot_fallback_timeout;
+    struct wl_event_source   *boot_fallback_timer;
+
     bool                      hdmi_mode_external;
     bool                      hdmi_mode_known;
     time_t                    hdmi_mode_mtime;

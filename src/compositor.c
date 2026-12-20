@@ -86,7 +86,55 @@ struct playos_output {
 #define HDMI_LOGICAL_W   1920
 #define HDMI_LOGICAL_H   1080
 
+/* If the shell never commits its boot splash, present the background after
+ * this long so the panel is never left dark. */
+#define BOOT_FIRST_FRAME_FALLBACK_MS 2000
+
 static void handle_output_destroy(struct wl_listener *listener, void *data);
+
+static void
+schedule_frames_all_outputs(struct playos_compositor *c)
+{
+    struct playos_output *po;
+    wl_list_for_each(po, &c->outputs, link) {
+        if (po->output)
+            wlr_output_schedule_frame(po->output);
+    }
+}
+
+static void
+cancel_boot_fallback_timer(struct playos_compositor *c)
+{
+    if (!c->boot_fallback_timer)
+        return;
+    wl_event_source_remove(c->boot_fallback_timer);
+    c->boot_fallback_timer = NULL;
+}
+
+static int
+handle_boot_fallback_timer(void *data)
+{
+    struct playos_compositor *c = data;
+
+    c->boot_fallback_timer = NULL;
+    c->boot_fallback_timeout = true;
+    wlr_log(WLR_INFO, "playos-compositor: shell first frame timed out, "
+            "presenting background");
+    schedule_frames_all_outputs(c);
+    return 0;
+}
+
+static void
+arm_boot_fallback_timer(struct playos_compositor *c)
+{
+    if (c->boot_fallback_timer || c->boot_fallback_timeout || !c->event_loop)
+        return;
+    c->boot_fallback_timer = wl_event_loop_add_timer(
+        c->event_loop, handle_boot_fallback_timer, c);
+    if (c->boot_fallback_timer)
+        wl_event_source_timer_update(c->boot_fallback_timer,
+                                     BOOT_FIRST_FRAME_FALLBACK_MS);
+}
 
 static bool
 output_is_internal(const struct wlr_output *output)
@@ -699,6 +747,8 @@ playos_compositor_destroy(struct playos_compositor *c)
     /* Sprint 17 T1: drop the cursor listeners + cursor before the display goes. */
     playos_input_finish(c);
 
+    cancel_boot_fallback_timer(c);
+
     /* Sprint 40: drop our per-output listeners and background nodes. The
      * scene outputs and layout entries are addon-owned and released by
      * wlroots; do not destroy them here. */
@@ -844,8 +894,9 @@ handle_new_output(struct wl_listener *listener, void *data)
         bg_h = logical_h;
     }
 
-    /* Background rect: PlayOS blue, always visible */
-    float bg_color[4] = { 0.08f, 0.16f, 0.30f, 1.0f }; /* #15304D */
+    /* Background rect: shell deep-navy backdrop (#06142E), always visible
+     * behind clients and used as the boot fallback frame. */
+    float bg_color[4] = { 0.023529f, 0.078431f, 0.180392f, 1.0f };
     po->bg = wlr_scene_rect_create(&c->scene->tree, bg_w, bg_h, bg_color);
     if (po->bg) {
         wlr_scene_node_set_position(&po->bg->node, 0, 0);
@@ -976,6 +1027,16 @@ handle_toplevel_commit(struct wl_listener *listener, void *data)
         }
     }
 
+    /* Boot presentation: hold the first scanout until the shell commits its
+     * first buffer (the boot splash). Then release the frame loop. */
+    if (track->role == PLAYOS_ROLE_SHELL &&
+        xdg_surface->surface->current.buffer != NULL &&
+        !c->shell_first_frame_seen) {
+        c->shell_first_frame_seen = true;
+        cancel_boot_fallback_timer(c);
+        schedule_frames_all_outputs(c);
+    }
+
     /* Sprint 7 first-frame rule: a game's first committed buffer while we
      * are waiting in GAME_STARTING means the surface is ready. */
     if (track->role == PLAYOS_ROLE_GAME &&
@@ -1055,6 +1116,13 @@ handle_frame(struct wl_listener *listener, void *data)
     struct wlr_scene_output *scene_output = po->scene_output;
     if (!scene_output)
         return;
+
+    /* Boot presentation: do not scan out the background before the shell's
+     * boot splash. The timer guarantees a frame if the shell never maps. */
+    if (!c->shell_first_frame_seen && !c->boot_fallback_timeout) {
+        arm_boot_fallback_timer(c);
+        return;
+    }
 
     wlr_scene_output_commit(scene_output, NULL);
 
