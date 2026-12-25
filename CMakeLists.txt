@@ -19,6 +19,22 @@ pkg_check_modules(LIBDRM libdrm REQUIRED)
 pkg_check_modules(EGL egl REQUIRED)
 pkg_check_modules(GLES2 glesv2 REQUIRED)
 
+# Device profile API (Sprint 88/S89) — reserved input action mapping.
+find_library(PLAYOS_LIB playos HINTS
+    ${CMAKE_SYSROOT}/usr/lib
+    ${CMAKE_CURRENT_SOURCE_DIR}/../playos-platform-api/build
+    ${CMAKE_CURRENT_SOURCE_DIR}/../playos-platform-api/install/lib)
+if(NOT PLAYOS_LIB)
+    message(FATAL_ERROR "libplayos not found — build playos-platform-api first")
+endif()
+find_path(PLAYOS_INCLUDE_DIR playos/playos_device.h HINTS
+    ${CMAKE_SYSROOT}/usr/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../playos-platform-api/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../playos-platform-api/install/include)
+if(NOT PLAYOS_INCLUDE_DIR)
+    message(FATAL_ERROR "playos headers not found — build playos-platform-api first")
+endif()
+
 # ── Wayland scanner for protocols ──────────────────────────────
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -81,6 +97,7 @@ add_executable(playos-compositor ${COMPOSITOR_SOURCES})
 target_include_directories(playos-compositor PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${PLAYOS_INCLUDE_DIR}
     ${GEN_DIR}
     ${WAYLAND_SERVER_INCLUDE_DIRS}
     ${WLROOTS_INCLUDE_DIRS}
@@ -103,6 +120,7 @@ target_link_directories(playos-compositor PRIVATE
 )
 
 target_link_libraries(playos-compositor PRIVATE
+    ${PLAYOS_LIB}
     ${WLROOTS_LIBRARIES}
     ${WAYLAND_SERVER_LIBRARIES}
     ${PIXMAN_LIBRARIES}
@@ -191,6 +209,7 @@ if(BUILD_TESTS)
     target_include_directories(compositor-headless-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${PLAYOS_INCLUDE_DIR}
         ${GEN_DIR}
         ${WAYLAND_SERVER_INCLUDE_DIRS}
         ${WLROOTS_INCLUDE_DIRS}
@@ -207,6 +226,7 @@ if(BUILD_TESTS)
         ${PIXMAN_LIBRARY_DIRS}
     )
     target_link_libraries(compositor-headless-test PRIVATE
+        ${PLAYOS_LIB}
         ${WLROOTS_LIBRARIES}
         ${WAYLAND_SERVER_LIBRARIES}
         ${PIXMAN_LIBRARIES}
@@ -248,6 +268,7 @@ if(BUILD_TESTS)
     target_include_directories(compositor-nested-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${PLAYOS_INCLUDE_DIR}
         ${GEN_DIR}
         ${WAYLAND_SERVER_INCLUDE_DIRS}
         ${WLROOTS_INCLUDE_DIRS}
@@ -264,6 +285,7 @@ if(BUILD_TESTS)
         ${PIXMAN_LIBRARY_DIRS}
     )
     target_link_libraries(compositor-nested-test PRIVATE
+        ${PLAYOS_LIB}
         ${WLROOTS_LIBRARIES}
         ${WAYLAND_SERVER_LIBRARIES}
         ${PIXMAN_LIBRARIES}

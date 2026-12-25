@@ -19,6 +19,7 @@
  */
 
 #include "compositor.h"
+#include "playos/playos_device.h"
 
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
@@ -39,24 +40,33 @@ static void handle_keyboard_key(struct wl_listener *listener, void *data);
 static void handle_keyboard_destroy(struct wl_listener *listener, void *data);
 static void handle_new_input(struct wl_listener *listener, void *data);
 
-/* Reserved button keycodes (Sprint 12 T5). SYSTEM and QUICK_MENU each
- * arrive on the Ally through several evdev nodes; every alias must be
- * consumed at the seat layer. Keep in sync with
- * playos-platform-api/src/backends/backend_evdev.c. */
-static int
-is_reserved_keycode(uint32_t keycode)
+/* Reserved button keycodes (Sprint 12 T5, Sprint 89 profile migration).
+ *
+ * The active device profile's action mapping is consulted first through
+ * libplayos (`playos_device_input_action`); the built-in Xbox/ASUS alias set
+ * remains as the fallback so a missing/invalid profile never disables the
+ * reserved-button boundary or the overlay toggle. */
+static PlayOSDeviceInputAction
+reserved_action(uint32_t keycode)
 {
+    PlayOSDeviceInputAction action = playos_device_input_action(keycode);
+
+    if (action == PLAYOS_DEVICE_ACTION_HOME ||
+        action == PLAYOS_DEVICE_ACTION_QUICK_SETTINGS)
+        return action;
+
     switch (keycode) {
     case BTN_MODE:            /* Xbox/Guide button            */
     case KEY_PROG1:           /* Ally Armoury Crate / Home    */
     case BTN_TRIGGER_HAPPY1:  /* Ally Armoury Crate alt       */
     case KEY_F17:             /* Ally Armoury Crate / Home (hid-asus) */
+        return PLAYOS_DEVICE_ACTION_HOME;
     case KEY_PROG2:           /* Ally Command Center          */
     case BTN_TRIGGER_HAPPY2:  /* Ally Command Center alt      */
     case KEY_F16:             /* Ally Command Center (hid-asus) */
-        return 1;
+        return PLAYOS_DEVICE_ACTION_QUICK_SETTINGS;
     default:
-        return 0;
+        return PLAYOS_DEVICE_ACTION_UNKNOWN;
     }
 }
 
@@ -75,18 +85,17 @@ handle_keyboard_key(struct wl_listener *listener, void *data)
      * granted read-only to the game so the built-in controller works; the
      * reserved-button boundary is therefore enforced here and in the
      * libplayos snapshot mask, not by denying /dev/input. */
-    if (is_reserved_keycode(event->keycode) &&
-        event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-        wlr_log(WLR_INFO, "playos-compositor: reserved button 0x%x pressed "
-                "(fg_state=%d)", event->keycode, (int)c->fg_state);
+    PlayOSDeviceInputAction action = reserved_action(event->keycode);
 
-        /* SYSTEM toggles the overlay; QUICK_MENU is consumed for now
-         * (a dedicated quick-menu UI is a later sprint). F17 is the
-         * hid-asus alias of the Ally Armoury Crate / Home button; F16 is
-         * the Command Center alias and is consumed as QUICK_MENU. */
-        if (event->keycode == BTN_MODE || event->keycode == KEY_PROG1 ||
-            event->keycode == BTN_TRIGGER_HAPPY1 ||
-            event->keycode == KEY_F17) {
+    if (action != PLAYOS_DEVICE_ACTION_UNKNOWN &&
+        event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        wlr_log(WLR_INFO, "playos-compositor: reserved button 0x%x action=%d "
+                "(fg_state=%d)", event->keycode, (int)action, (int)c->fg_state);
+
+        /* HOME toggles the overlay; QUICK_MENU is consumed for now (a
+         * dedicated quick-menu UI is a later sprint). The compositor remains
+         * the sole owner of the keyboard/vendor toggle. */
+        if (action == PLAYOS_DEVICE_ACTION_HOME) {
             if (c->fg_state == PLAYOS_FG_GAME_FOREGROUND) {
                 playos_overlay_manager_show(c);
             } else if (c->fg_state ==
@@ -151,6 +160,11 @@ playos_system_button_init(struct playos_compositor *c)
 {
     if (!c->backend)
         return;
+
+    wlr_log(WLR_INFO, "playos-compositor: device profile '%s' (schema %d) "
+            "reserved-button mapping active",
+            playos_device_profile_id(),
+            playos_device_profile_schema_version());
 
     c->new_input.notify = handle_new_input;
     wl_signal_add(&c->backend->events.new_input, &c->new_input);
